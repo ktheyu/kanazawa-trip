@@ -50,9 +50,88 @@ const itemQuery = it => it.q || (P(it.place) ? (P(it.place).q || P(it.place).nam
 const whoName = w => w === 'a' ? names[0] : w === 'b' ? names[1] : '兩人';
 const otherOf = w => (w === 'a' ? 'b' : 'a');
 
+// ---------- 天氣（Open-Meteo，有網路時更新，離線顯示上次資料）----------
+const WX_URL = 'https://api.open-meteo.com/v1/forecast?latitude=36.5613&longitude=136.6562'
+  + '&current=temperature_2m,apparent_temperature,weather_code'
+  + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,snowfall_sum'
+  + '&timezone=Asia%2FTokyo&forecast_days=16';
+const TENKI_URL = 'https://tenki.jp/forecast/4/20/5610/17201/10days.html';
+let wx = LS.get('wx', null);
+function wxCode(c) {
+  if (c === 0) return ['☀️', '晴'];
+  if (c === 1) return ['🌤️', '晴時多雲'];
+  if (c === 2) return ['⛅', '多雲'];
+  if (c === 3) return ['☁️', '陰'];
+  if (c === 45 || c === 48) return ['🌫️', '霧'];
+  if (c >= 51 && c <= 57) return ['🌦️', '毛毛雨'];
+  if (c === 66 || c === 67) return ['🌧️', '凍雨'];
+  if (c >= 61 && c <= 65) return ['🌧️', '雨'];
+  if (c === 77) return ['🌨️', '霰'];
+  if (c >= 71 && c <= 75) return ['❄️', '雪'];
+  if (c >= 80 && c <= 82) return ['🌦️', '陣雨'];
+  if (c === 85 || c === 86) return ['🌨️', '陣雪'];
+  if (c >= 95) return ['⛈️', '雷雨'];
+  return ['🌡️', '—'];
+}
+function wxDay(date) {
+  if (!wx || !wx.daily) return null;
+  const i = wx.daily.time.indexOf(date);
+  if (i < 0) return null;
+  const d = wx.daily;
+  return { code: d.weather_code[i], max: d.temperature_2m_max[i], min: d.temperature_2m_min[i], pop: d.precipitation_probability_max[i], snow: d.snowfall_sum[i] };
+}
+function wxUpdated() {
+  if (!wx) return '';
+  const d = new Date(wx.t);
+  return `更新於 ${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+const deg = n => Math.round(n) + '°';
+async function loadWx(force) {
+  if (!force && wx && Date.now() - wx.t < 30 * 60e3) return;
+  try {
+    const r = await fetch(WX_URL);
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    wx = { t: Date.now(), current: d.current, daily: d.daily };
+    LS.set('wx', wx);
+    const page = (location.hash.slice(1) || 'home').split('/')[0];
+    if (page === 'home' || page === 'plan') render(true);
+    else if (force) toast('天氣已更新');
+  } catch (e) { if (force) toast('天氣更新失敗（可能沒有網路）'); }
+}
+function wxNowCard() {
+  if (!wx) return `<div class="card wxnow"><div class="sub">金澤天氣：${navigator.onLine ? '載入中…' : '尚無資料，連上網路後會自動更新'}</div></div>`;
+  const c = wx.current, [ic, tx] = wxCode(c.weather_code);
+  return `
+  <div class="card wxnow">
+    <div class="wxic">${ic}</div>
+    <div class="body">
+      <div><b>金澤現在 ${deg(c.temperature_2m)}</b>　${tx}・體感 ${deg(c.apparent_temperature)}</div>
+      <div class="meta">${wxUpdated()}　<a href="#" data-act="wxrefresh">重新整理</a>　<a href="${TENKI_URL}" target="_blank" rel="noopener">tenki.jp ›</a></div>
+    </div>
+  </div>`;
+}
+function wxDayLine(date) {
+  const w = wxDay(date);
+  if (!w) return `<div class="card wxline sub">${wx ? '預報還沒涵蓋這天（最多 16 天）' : '天氣：尚無資料'}</div>`;
+  const [ic, tx] = wxCode(w.code);
+  const warn = (w.pop >= 60 || w.snow > 0) ? `<div class="wxwarn">⚠ ${w.snow > 0 ? '可能下雪，穿防滑鞋' : '降雨機率高'}・記得帶傘</div>` : '';
+  return `
+  <div class="card wxline">
+    <div><span class="wxic-s">${ic}</span> <b>${tx}</b>　${deg(w.min)} / ${deg(w.max)}　降水 ${w.pop ?? '—'}%${w.snow > 0 ? `　降雪 ${w.snow} cm` : ''}</div>
+    ${warn}
+    <div class="meta">${wxUpdated()}　<a href="${TENKI_URL}" target="_blank" rel="noopener">tenki.jp 逐時預報 ›</a></div>
+  </div>`;
+}
+function wxBadge(date) {
+  const w = wxDay(date);
+  if (!w) return '';
+  return `<div class="wxbadge">${wxCode(w.code)[0]}<small>${deg(w.min)} / ${deg(w.max)}</small></div>`;
+}
+
 // ---------- 路由 ----------
 const routes = { home, plan: planPage, check: checkPage, map: mapPage, stay: stayPage, food: foodPage, money: moneyPage, more: morePage };
-function render() {
+function render(keepScroll) {
   const [r, arg] = (location.hash.slice(1) || 'home').split('/');
   const fn = routes[r] || home;
   $('#app').innerHTML = fn(arg);
@@ -61,9 +140,9 @@ function render() {
     const map = { check: 'home', stay: 'home', food: 'home' };
     a.classList.toggle('on', tab === (map[r] || r || 'home'));
   });
-  window.scrollTo(0, 0);
+  if (keepScroll !== true) window.scrollTo(0, 0);
 }
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => render());
 
 // ---------- 首頁 ----------
 function countdownHTML() {
@@ -82,6 +161,7 @@ function home() {
     <div class="sub">${TRIP.start.replace(/-/g, '.')} — ${md(TRIP.end).replace('/', '.')} · ${nDays} 天 ${nDays - 1} 夜</div>
     ${countdownHTML()}
   </section>
+  ${wxNowCard()}
   <div class="grid6">
     <a href="#plan"><span>🗓️</span>行程</a>
     <a href="#check"><span>✅</span>出發前確認</a>
@@ -98,6 +178,7 @@ function home() {
         <div class="t">${esc(d.title || '')}</div>
         <div class="sub">${d.items.slice(0, 3).map(it => esc(itemName(it))).join('・')}${d.items.length > 3 ? '…' : ''}</div>
       </div>
+      ${wxBadge(d.date)}
     </a>`).join('')}`;
 }
 
@@ -159,6 +240,7 @@ function planPage(arg) {
     <button class="chip ${ui.edit ? 'on' : ''}" data-act="editmode">${ui.edit ? '完成' : '✎ 編輯'}</button>
   </div>
   ${d ? `<h2 style="margin-top:0">${esc(d.title || '')}${ui.edit ? ` <button class="btn ghost sm" data-act="title">改標題</button>` : ''}</h2>` : `<h2 style="margin-top:0">確定要去・日期未定</h2>`}
+  ${d ? wxDayLine(d.date) : ''}
   ${visible.length ? visible.map(([it, i]) => itemHTML(it, i, where)).join('') : `<div class="empty">${isPool ? '待排清單是空的' : '這天還沒有行程'}</div>`}
   <button class="btn ghost block" data-act="add">＋ 新增${isPool ? '待排項目' : '行程'}</button>`;
 }
@@ -483,6 +565,7 @@ document.addEventListener('click', e => {
       const v = $('#ck-new').value.trim(); if (!v) return;
       checks.push({ id: uid(), text: v, done: false }); LS.set('checks', checks); render(); break;
     }
+    case 'wxrefresh': e.preventDefault(); loadWx(true); break;
     case 'expadd': expForm(); break;
     case 'expedit': expForm(expenses.find(x => x.id === el.dataset.id)); break;
     case 'topool': plan.pool.push({ id: uid(), who: 'both', place: el.dataset.k }); savePlan(); toast('已加入待排'); render(); break;
@@ -525,4 +608,7 @@ function askWho() {
 // ---------- 啟動 ----------
 render();
 if (!me) askWho();
+loadWx();
+window.addEventListener('online', () => loadWx());
+document.addEventListener('visibilitychange', () => { if (!document.hidden) loadWx(); });
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

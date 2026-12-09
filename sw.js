@@ -1,5 +1,5 @@
 // 改了任何檔案後，把版本號 +1，手機才會更新快取
-const VERSION = 'kz-v1';
+const VERSION = 'kz-v4';
 const FILES = ['./', './index.html', './style.css', './app.js', './trip.js', './manifest.json', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', e => {
