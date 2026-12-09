@@ -41,7 +41,8 @@ let me = LS.get('me', null);              // 'a' | 'b'
 let rate = LS.get('rate', TRIP.defaultRate);
 let checks = LS.get('checks', null) || TRIP.checklist.map(t => ({ id: uid(), text: t, done: false }));
 let expenses = LS.get('expenses', []);
-const ui = { day: 0, mine: false, edit: false };
+const ui = { day: 0, mine: false, edit: false, shopBy: 'store' };
+let shop = LS.get('shop', []);
 
 const savePlan = () => LS.set('plan', plan);
 const P = id => TRIP.places[id] || null;
@@ -130,14 +131,14 @@ function wxBadge(date) {
 }
 
 // ---------- 路由 ----------
-const routes = { home, plan: planPage, check: checkPage, map: mapPage, stay: stayPage, food: foodPage, money: moneyPage, more: morePage };
+const routes = { home, plan: planPage, check: checkPage, map: mapPage, shop: shopPage, stay: stayPage, food: foodPage, money: moneyPage, more: morePage };
 function render(keepScroll) {
   const [r, arg] = (location.hash.slice(1) || 'home').split('/');
   const fn = routes[r] || home;
   $('#app').innerHTML = fn(arg);
   document.querySelectorAll('.tabbar a').forEach(a => {
     const tab = a.dataset.tab;
-    const map = { check: 'home', stay: 'home', food: 'home' };
+    const map = { check: 'home', stay: 'home', food: 'home', map: 'home' };
     a.classList.toggle('on', tab === (map[r] || r || 'home'));
   });
   if (keepScroll !== true) window.scrollTo(0, 0);
@@ -299,6 +300,7 @@ function mapRow(name, q, sub) {
     <a class="btn ghost sm" href="${mapUrl(q)}" target="_blank" rel="noopener">開地圖</a></div>`;
 }
 function mapPage() {
+  const back = '<a class="back" href="#home">‹ 首頁</a>';
   const seen = new Set();
   const rowsFor = items => items.filter(it => itemQuery(it)).map(it => {
     const key = it.place || it.q || it.name;
@@ -308,7 +310,7 @@ function mapPage() {
   }).join('');
   const extra = [...TRIP.extras.eat, ...TRIP.extras.maybe, ...TRIP.extras.souvenir].filter(k => !seen.has(k))
     .map(k => { seen.add(k); const p = P(k); return mapRow(p.name, p.q || p.name, p.addr ? esc(p.addr) : ''); }).join('');
-  return `
+  return `${back}
   <div class="sub" style="margin:0 4px 10px">點「開地圖」會開 Google 地圖（需要網路）。地址離線也看得到。</div>
   ${plan.days.map((d, i) => { const r = rowsFor(d.items); return r ? `<h2>DAY ${i + 1}・${md(d.date)}（${wd(d.date)}）</h2><div class="card">${r}</div>` : ''; }).join('')}
   ${(() => { const r = rowsFor(plan.pool); return r ? `<h2>待排</h2><div class="card">${r}</div>` : ''; })()}
@@ -452,6 +454,111 @@ function expForm(e) {
   if (del) del.onclick = () => { if (confirm('刪除這筆？')) { expenses = expenses.filter(x => x.id !== e.id); LS.set('expenses', expenses); closeModal(); render(); } };
 }
 
+// ---------- 購物清單 ----------
+const saveShop = () => LS.set('shop', shop);
+const shopStore = s => (P(s.place) ? P(s.place).name : '') || s.store || '未指定店家';
+const shopFor = s => s.for || '自己';
+function shopRow(s) {
+  const p = P(s.place);
+  const meta = [];
+  if (s.done && s.actual) meta.push(`實付 ${yen(s.actual)}（${twd(s.actual * rate)}）`);
+  else if (s.budget) meta.push(`預算 ${yen(s.budget)}（${twd(s.budget * rate)}）`);
+  meta.push(ui.shopBy === 'store' ? '幫 ' + esc(shopFor(s)) : esc(shopStore(s)));
+  if (s.note) meta.push(esc(s.note));
+  return `
+  <div class="check ${s.done ? 'done' : ''}">
+    <input type="checkbox" data-act="shopck" data-id="${s.id}" ${s.done ? 'checked' : ''}>
+    <span data-act="shopedit" data-id="${s.id}" style="cursor:pointer">${esc(s.name)}${s.qty > 1 ? ` <b>×${s.qty}</b>` : ''}<div class="meta">${meta.join('・')}</div></span>
+    ${p ? `<a class="btn ghost sm" href="${mapUrl(p.q || p.name)}" target="_blank" rel="noopener">地圖</a>` : ''}
+  </div>`;
+}
+function shopPage() {
+  const done = shop.filter(s => s.done).length;
+  const budget = shop.reduce((t, s) => t + (+s.budget || 0), 0);
+  const actual = shop.reduce((t, s) => t + (s.done ? (+s.actual || 0) : 0), 0);
+  const keyOf = ui.shopBy === 'store' ? shopStore : shopFor;
+  const groups = {};
+  shop.forEach(s => (groups[keyOf(s)] = groups[keyOf(s)] || []).push(s));
+  const order = Object.keys(groups).sort((a, b) => {
+    const ra = groups[a].every(s => s.done), rb = groups[b].every(s => s.done);
+    if (ra !== rb) return ra ? 1 : -1;
+    if (a === '未指定店家') return 1; if (b === '未指定店家') return -1;
+    return 0;
+  });
+  return `
+  <div class="card">
+    <h3>購物清單</h3>
+    <div class="sub">已買 ${done} / ${shop.length}</div>
+    <div class="progress"><div style="width:${shop.length ? done / shop.length * 100 : 0}%"></div></div>
+    <div class="meta" style="margin-top:8px">預算合計 ${yen(budget)}（${twd(budget * rate)}）　實付 ${yen(actual)}（${twd(actual * rate)}）</div>
+  </div>
+  <div class="toolbar">
+    <button class="chip ${ui.shopBy === 'store' ? 'on' : ''}" data-act="shopby" data-by="store">依店家</button>
+    <button class="chip ${ui.shopBy === 'for' ? 'on' : ''}" data-act="shopby" data-by="for">依幫誰買</button>
+  </div>
+  ${shop.length ? order.map(k => {
+    const list = groups[k].slice().sort((a, b) => a.done - b.done);
+    return `<h2>${esc(k)}<span class="sub">　${list.filter(s => s.done).length}/${list.length}</span></h2>
+      <div class="card">${list.map(shopRow).join('')}</div>`;
+  }).join('') : '<div class="empty">還沒有要買的東西</div>'}
+  <button class="btn block" data-act="shopadd">＋ 新增要買的東西</button>
+  <div class="sub" style="text-align:center;margin-top:12px">點品名可以編輯・清單只存在這支手機</div>`;
+}
+function shopForm(s) {
+  const isNew = !s;
+  s = s || { id: uid(), name: '', qty: 1, budget: '', place: '', store: '', for: '', note: '', done: false, actual: '' };
+  const placeOpts = Object.entries(TRIP.places).filter(([, p]) => p.cat !== 'transport')
+    .sort(([, a], [, b]) => (a.cat === 'shop' ? 0 : 1) - (b.cat === 'shop' ? 0 : 1))
+    .map(([k, p]) => `<option value="${k}" ${s.place === k ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+  const fors = [...new Set(['自己', ...shop.map(x => x.for).filter(Boolean)])];
+  const stores = [...new Set(shop.map(x => x.store).filter(Boolean))];
+  openModal(isNew ? '新增要買的東西' : '編輯', `
+    <label>品名</label><input id="s-name" value="${esc(s.name)}" placeholder="例：加賀棒茶">
+    <div class="row2">
+      <div><label>數量</label><input id="s-qty" type="number" inputmode="numeric" min="1" value="${s.qty || 1}"></div>
+      <div><label>預算（日圓，總共）</label><input id="s-budget" type="number" inputmode="numeric" value="${s.budget || ''}" placeholder="0"></div>
+    </div>
+    <label>在哪買</label><select id="s-place"><option value="">（自己填店名）</option>${placeOpts}</select>
+    <input id="s-store" list="dl-store" value="${esc(s.store || '')}" placeholder="店名，例：近江町市場" style="margin-top:6px">
+    <datalist id="dl-store">${stores.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <label>幫誰買</label><input id="s-for" list="dl-for" value="${esc(s.for || '')}" placeholder="自己">
+    <datalist id="dl-for">${fors.map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <label>備註</label><input id="s-note" value="${esc(s.note || '')}" placeholder="例：要買綠色包裝">
+    <label><input type="checkbox" id="s-done" ${s.done ? 'checked' : ''} style="width:auto;vertical-align:-2px"> 已買</label>
+    <label>實際價格（日圓）</label><input id="s-actual" type="number" inputmode="numeric" value="${s.actual || ''}" placeholder="買了再填">
+    <div class="btns">
+      ${isNew ? '<button class="btn ghost" data-close>取消</button>' : '<button class="btn danger" id="s-del">刪除</button>'}
+      <button class="btn" id="s-save">儲存</button>
+    </div>`);
+  const sel = $('#s-place'), st = $('#s-store');
+  const sync = () => st.classList.toggle('hidden', !!sel.value);
+  sel.onchange = sync; sync();
+  if (isNew) setTimeout(() => $('#s-name').focus(), 50);
+  $('#s-save').onclick = () => {
+    const name = $('#s-name').value.trim();
+    if (!name) { toast('請輸入品名'); return; }
+    const out = { ...s, name, qty: Math.max(1, +$('#s-qty').value || 1), budget: +$('#s-budget').value || '', place: sel.value,
+      store: sel.value ? '' : st.value.trim(), for: $('#s-for').value.trim(), note: $('#s-note').value.trim(),
+      done: $('#s-done').checked, actual: +$('#s-actual').value || '' };
+    const i = shop.findIndex(x => x.id === out.id);
+    if (i >= 0) shop[i] = out; else shop.push(out);
+    saveShop(); closeModal(); render(true);
+  };
+  const del = $('#s-del');
+  if (del) del.onclick = () => { if (confirm(`刪除「${s.name}」？`)) { shop = shop.filter(x => x.id !== s.id); saveShop(); closeModal(); render(true); } };
+}
+function askActual(s) {
+  openModal(`買到了：${s.name}`, `
+    <label>實際價格（日圓，可留空）</label><input id="a-yen" type="number" inputmode="numeric" placeholder="${s.budget || 0}">
+    <div class="sub" id="a-twd"></div>
+    <div class="btns"><button class="btn ghost" id="a-skip">略過</button><button class="btn" id="a-save">儲存</button></div>`);
+  const upd = () => { const v = +$('#a-yen').value || 0; $('#a-twd').textContent = v ? `約 ${twd(v * rate)}` : ''; };
+  $('#a-yen').oninput = upd;
+  setTimeout(() => $('#a-yen').focus(), 50);
+  $('#a-skip').onclick = () => { closeModal(); render(true); };
+  $('#a-save').onclick = () => { s.actual = +$('#a-yen').value || ''; saveShop(); closeModal(); render(true); };
+}
+
 // ---------- 更多 ----------
 function extraList(keys, canAdd) {
   return keys.map(k => {
@@ -566,6 +673,15 @@ document.addEventListener('click', e => {
       checks.push({ id: uid(), text: v, done: false }); LS.set('checks', checks); render(); break;
     }
     case 'wxrefresh': e.preventDefault(); loadWx(true); break;
+    case 'shopadd': shopForm(); break;
+    case 'shopedit': shopForm(shop.find(x => x.id === el.dataset.id)); break;
+    case 'shopby': ui.shopBy = el.dataset.by; render(true); break;
+    case 'shopck': {
+      const s = shop.find(x => x.id === el.dataset.id);
+      s.done = el.checked; saveShop();
+      if (s.done && !s.actual) askActual(s); else render(true);
+      break;
+    }
     case 'expadd': expForm(); break;
     case 'expedit': expForm(expenses.find(x => x.id === el.dataset.id)); break;
     case 'topool': plan.pool.push({ id: uid(), who: 'both', place: el.dataset.k }); savePlan(); toast('已加入待排'); render(); break;
@@ -611,4 +727,12 @@ if (!me) askWho();
 loadWx();
 window.addEventListener('online', () => loadWx());
 document.addEventListener('visibilitychange', () => { if (!document.hidden) loadWx(); });
-if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+if ('serviceWorker' in navigator) {
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || reloaded) return;
+    reloaded = true; location.reload();
+  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {}));
+}
